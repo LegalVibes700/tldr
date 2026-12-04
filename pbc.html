@@ -1,0 +1,439 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Outlook Tagesagenda</title>
+  <!-- MSAL Browser SDK -->
+  <script src="https://alcdn.msauth.net/browser/2.38.3/js/msal-browser.min.js"></script>
+  <style>
+    :root {
+      --bg: #f4f6f9;
+      --card: #ffffff;
+      --primary: #0078d4;
+      --primary-hover: #106ebe;
+      --text: #1f2937;
+      --muted: #6b7280;
+      --border: #e5e7eb;
+      --error-bg: #fef2f2;
+      --error-text: #b91c1c;
+    }
+
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      padding: 2rem 1rem;
+    }
+
+    .container {
+      max-width: 720px;
+      margin: 0 auto;
+    }
+
+    header {
+      background: var(--card);
+      padding: 1.5rem;
+      border-radius: 12px;
+      box-shadow: 0 2px 8px rgba(0,0,0,0.05);
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1.5rem;
+    }
+
+    h1 {
+      margin: 0;
+      font-size: 1.4rem;
+    }
+
+    .date-subtitle {
+      margin: 0.25rem 0 0;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+
+    .user-info {
+      font-size: 0.85rem;
+      color: var(--muted);
+      margin-top: 0.25rem;
+    }
+
+    button {
+      background: var(--primary);
+      color: #fff;
+      border: none;
+      padding: 0.65rem 1.1rem;
+      border-radius: 8px;
+      font-size: 0.95rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: background 0.15s;
+    }
+
+    button:hover { background: var(--primary-hover); }
+    button.secondary {
+      background: #e5e7eb;
+      color: var(--text);
+    }
+    button.secondary:hover { background: #d1d5db; }
+
+    .actions {
+      display: flex;
+      gap: 0.5rem;
+    }
+
+    .error {
+      background: var(--error-bg);
+      color: var(--error-text);
+      border: 1px solid #fecaca;
+      padding: 1rem;
+      border-radius: 8px;
+      margin-bottom: 1rem;
+      display: none;
+    }
+
+    .agenda-list {
+      display: flex;
+      flex-direction: column;
+      gap: 0.75rem;
+    }
+
+    .event-card {
+      background: var(--card);
+      border-left: 4px solid var(--primary);
+      border-radius: 10px;
+      padding: 1rem 1.25rem;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.04);
+      display: grid;
+      grid-template-columns: 130px 1fr;
+      gap: 1rem;
+      align-items: start;
+    }
+
+    .event-time {
+      font-weight: 600;
+      color: var(--primary);
+      font-size: 0.95rem;
+    }
+
+    .event-title {
+      font-weight: 600;
+      font-size: 1.05rem;
+      margin: 0 0 0.3rem;
+    }
+
+    .event-meta {
+      font-size: 0.88rem;
+      color: var(--muted);
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+    }
+
+    .empty-state {
+      background: var(--card);
+      padding: 2.5rem 1.5rem;
+      text-align: center;
+      border-radius: 12px;
+      color: var(--muted);
+    }
+
+    @media (max-width: 540px) {
+      .event-card { grid-template-columns: 1fr; gap: 0.4rem; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <header>
+      <div>
+        <h1>Tagesagenda</h1>
+        <p class="date-subtitle" id="todayDate"></p>
+        <div class="user-info" id="userInfo">Nicht angemeldet</div>
+      </div>
+      <div class="actions">
+        <button id="loginBtn">Mit Outlook anmelden</button>
+        <button id="refreshBtn" class="secondary" style="display:none;">Aktualisieren</button>
+        <button id="logoutBtn" class="secondary" style="display:none;">Abmelden</button>
+      </div>
+    </header>
+
+    <div class="error" id="errorBox"></div>
+
+    <main id="agendaContainer">
+      <div class="empty-state">
+        Melde dich mit deinem Outlook-Konto an, um die heutigen Termine zu laden.
+      </div>
+    </main>
+  </div>
+
+  <script>
+    // =========================================================================
+    // KONFIGURATION – HIER DEINE DATEN EINTRAGEN
+    // =========================================================================
+    const CLIENT_ID = "DEINE_CLIENT_ID_HIER_EINTRAGEN";
+
+    // Optional: Trage hier deine exakte outlook.com-Adresse ein, wenn nur dieses
+    // Konto erlaubt sein soll (leer lassen "", um jedes Konto zuzulassen).
+    const ALLOWED_EMAIL = "";
+    // =========================================================================
+
+    const TIMEZONE = Intl.DateTimeFormat().resolvedOptions().timeZone || "Europe/Berlin";
+
+    const msalConfig = {
+      auth: {
+        clientId: CLIENT_ID,
+        // "consumers" erlaubt persönliche Microsoft-Konten (outlook.com, hotmail.com, live.com)
+        authority: "https://login.microsoftonline.com/consumers",
+        redirectUri: window.location.origin + window.location.pathname
+      },
+      cache: {
+        cacheLocation: "sessionStorage",
+        storeAuthStateInCookie: false
+      }
+    };
+
+    const loginRequest = {
+      scopes: ["User.Read", "Calendars.Read"],
+      // Optionaler Login-Hinweis für Microsoft, falls ALLOWED_EMAIL gesetzt ist
+      ...(ALLOWED_EMAIL ? { loginHint: ALLOWED_EMAIL } : {})
+    };
+
+    const msalInstance = new msal.PublicClientApplication(msalConfig);
+
+    // UI-Elemente
+    const loginBtn = document.getElementById("loginBtn");
+    const refreshBtn = document.getElementById("refreshBtn");
+    const logoutBtn = document.getElementById("logoutBtn");
+    const userInfo = document.getElementById("userInfo");
+    const errorBox = document.getElementById("errorBox");
+    const agendaContainer = document.getElementById("agendaContainer");
+    const todayDateEl = document.getElementById("todayDate");
+
+    // Heutiges Datum im Header anzeigen
+    todayDateEl.textContent = new Date().toLocaleDateString("de-DE", {
+      weekday: "long",
+      day: "2-digit",
+      month: "long",
+      year: "numeric"
+    });
+
+    function showError(message) {
+      errorBox.textContent = message;
+      errorBox.style.display = "block";
+    }
+
+    function clearError() {
+      errorBox.textContent = "";
+      errorBox.style.display = "none";
+    }
+
+    // Prüfen, ob bereits eine Sitzung aktiv ist
+    function getActiveAccount() {
+      const accounts = msalInstance.getAllAccounts();
+      if (accounts.length === 0) return null;
+      return accounts[0];
+    }
+
+    async function signIn() {
+      clearError();
+      try {
+        const response = await msalInstance.loginPopup(loginRequest);
+        await handleAccount(response.account);
+      } catch (err) {
+        console.error(err);
+        showError("Anmeldung fehlgeschlagen: " + (err.message || err));
+      }
+    }
+
+    async function signOut() {
+      const account = getActiveAccount();
+      if (account) {
+        await msalInstance.logoutPopup({ account });
+      }
+      updateUIState(null);
+    }
+
+    async function handleAccount(account) {
+      if (!account) {
+        updateUIState(null);
+        return;
+      }
+
+      // Prüfung auf das spezifische outlook.com-Konto
+      if (ALLOWED_EMAIL && account.username.toLowerCase() !== ALLOWED_EMAIL.toLowerCase()) {
+        showError(`Falsches Konto (${account.username}). Erlaubt ist nur ${ALLOWED_EMAIL}.`);
+        await msalInstance.logoutPopup({ account });
+        updateUIState(null);
+        return;
+      }
+
+      updateUIState(account);
+      await loadTodaysAgenda(account);
+    }
+
+    function updateUIState(account) {
+      if (account) {
+        userInfo.textContent = `Angemeldet als: ${account.name || ""} (${account.username})`;
+        loginBtn.style.display = "none";
+        refreshBtn.style.display = "inline-block";
+        logoutBtn.style.display = "inline-block";
+      } else {
+        userInfo.textContent = "Nicht angemeldet";
+        loginBtn.style.display = "inline-block";
+        refreshBtn.style.display = "none";
+        logoutBtn.style.display = "none";
+        agendaContainer.innerHTML = `
+          <div class="empty-state">
+            Melde dich mit deinem Outlook-Konto an, um die heutigen Termine zu laden.
+          </div>`;
+      }
+    }
+
+    async function getAccessToken(account) {
+      const tokenRequest = {
+        scopes: ["Calendars.Read"],
+        account: account
+      };
+
+      try {
+        const response = await msalInstance.acquireTokenSilent(tokenRequest);
+        return response.accessToken;
+      } catch (err) {
+        // Falls Silent Token fehlschlägt (z. B. Zustimmung nötig), Popup nutzen
+        const response = await msalInstance.acquireTokenPopup(tokenRequest);
+        return response.accessToken;
+      }
+    }
+
+    async function loadTodaysAgenda(account) {
+      clearError();
+      agendaContainer.innerHTML = `<div class="empty-state">Lade Termine...</div>`;
+
+      try {
+        const token = await getAccessToken(account);
+
+        // Start (00:00:00) und Ende (23:59:59) des heutigen Tages in lokaler Zeit
+        const now = new Date();
+        const startOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0);
+        const endOfDay = new Date(now.getFullYear(), now.getMonth(), now.getDate(), 23, 59, 59);
+
+        const params = new URLSearchParams({
+          startDateTime: startOfDay.toISOString(),
+          endDateTime: endOfDay.toISOString(),
+          $select: "subject,start,end,location,isAllDay,organizer,webLink",
+          $orderby: "start/dateTime",
+          $top: "50"
+        });
+
+        const url = `https://graph.microsoft.com/v1.0/me/calendarView?${params.toString()}`;
+
+        const res = await fetch(url, {
+          headers: {
+            "Authorization": `Bearer ${token}`,
+            "Prefer": `outlook.timezone="${TIMEZONE}"`
+          }
+        });
+
+        if (!res.ok) {
+          const errText = await res.text();
+          throw new Error(`Graph API Fehler (${res.status}): ${errText}`);
+        }
+
+        const data = await res.json();
+        renderEvents(data.value || []);
+      } catch (err) {
+        console.error(err);
+        showError("Fehler beim Laden der Termine: " + err.message);
+        agendaContainer.innerHTML = "";
+      }
+    }
+
+    function formatTimeRange(event) {
+      if (event.isAllDay) {
+        return "Ganztägig";
+      }
+      const start = new Date(event.start.dateTime);
+      const end = new Date(event.end.dateTime);
+      const opts = { hour: "2-digit", minute: "2-digit" };
+      return `${start.toLocaleTimeString("de-DE", opts)} – ${end.toLocaleTimeString("de-DE", opts)}`;
+    }
+
+    function renderEvents(events) {
+      if (events.length === 0) {
+        agendaContainer.innerHTML = `
+          <div class="empty-state">
+            Für heute stehen keine Termine im Kalender.
+          </div>`;
+        return;
+      }
+
+      const list = document.createElement("div");
+      list.className = "agenda-list";
+
+      events.forEach(ev => {
+        const card = document.createElement("div");
+        card.className = "event-card";
+
+        const timeDiv = document.createElement("div");
+        timeDiv.className = "event-time";
+        timeDiv.textContent = formatTimeRange(ev);
+
+        const contentDiv = document.createElement("div");
+
+        const titleEl = document.createElement("div");
+        titleEl.className = "event-title";
+        titleEl.textContent = ev.subject || "(Ohne Betreff)";
+
+        const metaEl = document.createElement("div");
+        metaEl.className = "event-meta";
+
+        if (ev.location && ev.location.displayName) {
+          const locSpan = document.createElement("span");
+          locSpan.textContent = `📍 ${ev.location.displayName}`;
+          metaEl.appendChild(locSpan);
+        }
+
+        if (ev.organizer && ev.organizer.emailAddress && ev.organizer.emailAddress.name) {
+          const orgSpan = document.createElement("span");
+          orgSpan.textContent = `👤 ${ev.organizer.emailAddress.name}`;
+          metaEl.appendChild(orgSpan);
+        }
+
+        contentDiv.appendChild(titleEl);
+        if (metaEl.children.length > 0) {
+          contentDiv.appendChild(metaEl);
+        }
+
+        card.appendChild(timeDiv);
+        card.appendChild(contentDiv);
+        list.appendChild(card);
+      });
+
+      agendaContainer.innerHTML = "";
+      agendaContainer.appendChild(list);
+    }
+
+    // Event-Listener
+    loginBtn.addEventListener("click", signIn);
+    logoutBtn.addEventListener("click", signOut);
+    refreshBtn.addEventListener("click", () => {
+      const account = getActiveAccount();
+      if (account) loadTodaysAgenda(account);
+    });
+
+    // Beim Laden der Seite prüfen, ob Nutzer bereits eingeloggt ist
+    window.addEventListener("DOMContentLoaded", () => {
+      const account = getActiveAccount();
+      if (account) {
+        handleAccount(account);
+      }
+    });
+  </script>
+</body>
+</html>
